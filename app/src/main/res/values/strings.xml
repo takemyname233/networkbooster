@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">站点加速</string>
+
+    <!-- 通知 -->
+    <string name="notification_channel_name">加速服务</string>
+    <string name="notification_channel_desc">显示 DNS 加速服务的运行状态</string>
+    <string name="notification_title">站点加速正在运行</string>
+    <string name="notification_text">仅接管 DNS 解析，正文流量不经过本应用</string>
+    <string name="notification_stop">停止</string>
+
+    <!-- 首次引导 -->
+    <string name="onboarding_step1_title">先了解它做什么</string>
+    <string name="onboarding_step1_body">站点加速只接管系统的 DNS 解析：解析出多个候选 IP 后，在本机实测连通性、延迟、抖动、TLS 握手与下载速度，再把实测较优的 IP 作为 DNS 应答，让系统直连该 IP。\n\n正文流量不经过本应用，不安装证书，不做 TLS 中间人，不需要 Root。</string>
+    <string name="onboarding_step1_limit">能力边界：不改变网络出口；对单 IP 站点无收益；对使用应用内 HTTPDNS/DoH 的应用无效；不涉及跨境线路。</string>
+    <string name="onboarding_step2_title">测速与数据声明</string>
+    <string name="onboarding_step2_body">为比较候选 IP，应用会向目标站点及其解析出的候选 IP 发起 TCP 连接、TLS 握手，并下载少量数据用于测速：\n\n· 单次完整测速下载量最多约 256 KB（Wi-Fi）或 128 KB（蜂窝网络）\n· 蜂窝网络下载测速可在“设置”中关闭\n· 所有测量与记录仅保存在本机，不上传\n· 日志只记录域名与测量值，不记录完整 URL 或网页内容</string>
+    <string name="onboarding_accept_label">我已知晓并同意上述测速说明</string>
+    <string name="onboarding_next">下一步</string>
+    <string name="onboarding_back">上一步</string>
+    <string name="onboarding_step3_title">开启前还有两件事</string>
+    <string name="onboarding_step3_body">1. 系统会弹出 VPN 连接请求。本应用申请的 VPN 仅用于接管 DNS，不会转发其他流量。\n\n2. Android 13 及以上需要通知权限，用于显示常驻运行状态。\n\n如已开启其他 VPN，开启本应用会断开它；如开启“始终开启的 VPN / 无 VPN 时阻止连接”，可能导致无法上网，请勿开启。\n\n系统“私人 DNS”若设为严格模式，可能影响 DNS 接管效果，建议保持“自动”。</string>
+    <string name="onboarding_finish">进入应用</string>
+
+    <!-- 主页 -->
+    <string name="home_title">站点加速</string>
+    <string name="home_status_on">加速已开启</string>
+    <string name="home_status_off">加速未开启</string>
+    <string name="home_status_sub_on">仅接管 DNS 解析，正文流量不经过本应用</string>
+    <string name="home_status_sub_off">开启后仅接管 DNS 解析，正文流量不经过本应用</string>
+    <string name="home_mode_label">加速范围</string>
+    <string name="home_mode_specified">仅指定站点</string>
+    <string name="home_mode_both">指定站点 + 全局优选</string>
+    <string name="home_mode_specified_desc">只对列表内的站点实测并优选 IP，其他域名保持系统默认解析。</string>
+    <string name="home_mode_both_desc">列表内站点优先完整测速；列表外域名在近期多次访问且解析出多个 IP 时，做轻量优选。</string>
+    <string name="home_network_label">当前网络</string>
+    <string name="home_network_wifi">Wi-Fi</string>
+    <string name="home_network_cellular">蜂窝网络</string>
+    <string name="home_network_other">其他网络</string>
+    <string name="home_network_none">未检测到可用网络</string>
+    <string name="home_network_policy">策略：%1$s</string>
+    <string name="home_sites_title">指定站点</string>
+    <string name="home_sites_empty">尚未添加站点</string>
+    <string name="home_sites_empty_hint">添加需要加速的网站，应用会为它们解析候选 IP 并实测优选。</string>
+    <string name="home_add_site">添加站点</string>
+    <string name="home_settings">设置</string>
+    <string name="home_fallback_title">回退记录（%1$d）</string>
+    <string name="home_fallback_empty">暂无回退记录</string>
+    <string name="home_fallback_note">解析或测速未完成时，自动使用原始解析结果，不影响正常访问。</string>
+    <string name="home_private_dns_warning">检测到系统私人 DNS 可能处于严格模式，可能绕过本应用的 DNS 接管。建议在系统网络设置中将私人 DNS 设为“自动”。</string>
+    <string name="home_vpn_notice">开启后将使用系统 VPN 通道接管 DNS；如已连接其他 VPN，它会被断开。</string>
+    <string name="home_last_measured">最近测量：%1$s</string>
+    <string name="home_no_measurement">尚无测量数据</string>
+    <string name="home_site_selected_ip">优选 IP：%1$s</string>
+    <string name="home_site_open_detail">查看详情</string>
+
+    <!-- 站点匹配范围与状态 -->
+    <string name="site_scope_host">仅此主机</string>
+    <string name="site_scope_domain">注册域及子域</string>
+    <string name="site_scope_host_value">仅 %1$s</string>
+    <string name="site_scope_domain_value">%1$s 及其子域</string>
+    <string name="site_status_no_data">尚无测量数据</string>
+    <string name="site_status_selected">当前优选 IP</string>
+    <string name="site_status_measured_at">最近测速：%1$s</string>
+    <string name="site_detail_title">站点详情</string>
+    <string name="site_detail_scope">匹配范围：%1$s</string>
+    <string name="site_detail_probe_url">探测 URL：%1$s</string>
+    <string name="site_detail_probe_auto">自动选择站点小资源</string>
+    <string name="site_detail_original_ips">原始解析 IP</string>
+    <string name="site_detail_candidates">候选 IP 实测数据</string>
+    <string name="site_detail_empty">尚无候选数据，点击“重新测速”在本机实测。</string>
+    <string name="site_detail_retest">重新测速</string>
+    <string name="site_detail_retesting">测速中…</string>
+    <string name="site_detail_delete">删除站点</string>
+    <string name="site_detail_delete_confirm_title">删除站点</string>
+    <string name="site_detail_delete_confirm_text">删除后将不再对该站点进行优选；已有测量记录会保留，可在设置中清除。</string>
+    <string name="site_detail_measure_meta">%1$s · 策略：%2$s · 网络指纹：%3$s</string>
+    <string name="site_detail_ipv6_hint">当前网络未检测到 IPv6，仅优化 IPv4 候选。</string>
+    <string name="site_detail_no_selection">本次测速未选出可用 IP</string>
+    <string name="site_detail_selected_score">评分 %1$d</string>
+    <string name="site_detail_selected_meta">%1$s · 最近测速 %2$s</string>
+
+    <!-- 候选表格 -->
+    <string name="candidate_col_ip">候选 IP</string>
+    <string name="candidate_col_status">状态</string>
+    <string name="candidate_col_rtt">RTT</string>
+    <string name="candidate_col_jitter">抖动</string>
+    <string name="candidate_col_tls">TLS</string>
+    <string name="candidate_col_throughput">吞吐</string>
+    <string name="candidate_col_score">评分</string>
+    <string name="candidate_status_ok">通过</string>
+    <string name="candidate_status_failed">未通过</string>
+    <string name="candidate_status_not_scored">未进入下载测速</string>
+    <string name="candidate_selected">已选中</string>
+    <string name="candidate_gate_tcp">TCP 连接失败</string>
+    <string name="candidate_gate_tls">TLS 握手失败</string>
+    <string name="candidate_no_download">未测下载</string>
+    <string name="candidate_download_failed">下载测速失败</string>
+
+    <!-- 添加站点 -->
+    <string name="add_site_title">添加站点</string>
+    <string name="add_site_input_label">网址或域名</string>
+    <string name="add_site_input_hint">例如 https://www.example.com</string>
+    <string name="add_site_preview_host">主机</string>
+    <string name="add_site_preview_domain">注册域</string>
+    <string name="add_site_scope_label">匹配范围</string>
+    <string name="add_site_scope_host_desc">仅对输入的完整主机名生效（%1$s）</string>
+    <string name="add_site_scope_domain_desc">对该注册域及其子域生效（*.%1$s）</string>
+    <string name="add_site_probe_label">自定义探测 URL（可选）</string>
+    <string name="add_site_probe_hint">留空自动选择；仅支持该站点同注册域下的 HTTPS 地址</string>
+    <string name="add_site_probe_invalid">探测 URL 需为 HTTPS，且必须属于该站点的注册域</string>
+    <string name="add_site_invalid">请输入有效的站点域名（不接受 IP 地址或单级主机名）</string>
+    <string name="add_site_duplicate">该站点已在列表中</string>
+    <string name="add_site_save">保存</string>
+    <string name="add_site_cancel">取消</string>
+
+    <!-- 设置 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_cellular_download">蜂窝网络下载测速</string>
+    <string name="settings_cellular_download_desc">关闭后，蜂窝网络下只测连通性、RTT、抖动与 TLS，不下载测速数据；Wi-Fi 不受影响。</string>
+    <string name="settings_savings">省流模式</string>
+    <string name="settings_savings_desc">开启后关闭蜂窝网络下的下载测速，并减少蜂窝采样次数。与上方开关同时开启时，以关闭下载测速为准。</string>
+    <string name="settings_data_title">数据</string>
+    <string name="settings_clear_data">清除本地数据</string>
+    <string name="settings_clear_data_desc">清除测量记录、优选缓存与回退记录；已添加的站点会保留。</string>
+    <string name="settings_clear_confirm_title">清除本地数据</string>
+    <string name="settings_clear_confirm_text">将清除全部测量记录、优选缓存与回退记录，且无法恢复。已添加的站点会保留。</string>
+    <string name="settings_clear_confirm">清除</string>
+    <string name="settings_clear_done">本地数据已清除</string>
+    <string name="settings_about_title">关于与边界</string>
+    <string name="settings_about_privacy">所有测量、缓存与回退记录仅保存在本机，不上传服务器；无账号、无云端配置、无统计 SDK。</string>
+    <string name="settings_about_limits">能力边界：仅接管 DNS 的 A/AAAA 解析；不代理正文流量，不安装证书，不做 TLS 中间人，不需要 Root；不改变网络出口、不涉及跨境线路；对单 IP 站点与使用应用内 HTTPDNS/DoH 的应用无效；不保证改善所有站点的访问速度。</string>
+    <string name="settings_about_engine">DNS 接管依赖系统 VPN 接口（VpnService），仅路由虚拟 DNS 地址；支持 Android 13 及以上。</string>
+    <string name="settings_version">版本 %1$s</string>
+
+    <!-- 通用 -->
+    <string name="common_back">返回</string>
+    <string name="common_confirm">确认</string>
+    <string name="common_cancel">取消</string>
+    <string name="common_ok">确定</string>
+    <string name="common_none">无</string>
+    <string name="common_na">—</string>
+    <string name="common_expand">展开</string>
+    <string name="common_collapse">收起</string>
+    <string name="common_back_space">返回</string>
+    <string name="common_done">完成</string>
+    <string name="common_saving">保存中…</string>
+
+    <!-- 网络策略 -->
+    <string name="network_policy_wifi">Wi-Fi 标准（3 次采样，允许下载测速）</string>
+    <string name="network_policy_cellular">蜂窝标准（2 次采样，下载测速可关闭）</string>
+    <string name="network_policy_weak">弱网（提高抖动权重，降低下载权重）</string>
+
+    <!-- 回退原因 -->
+    <string name="fallback_level_timeout">测速未在同步预算内完成，已返回原始解析结果</string>
+    <string name="fallback_level_all_failed">全部候选 IP 未通过连通性或 TLS 门槛，已返回原始解析结果</string>
+    <string name="fallback_level_upstream">上游 DNS 解析失败，无法完成优选</string>
+    <string name="fallback_level_engine">优选引擎异常，已降级为原始解析结果</string>
+
+    <!-- 运行时提示 -->
+    <string name="vpn_permission_denied">未允许 VPN 连接请求，无法接管 DNS</string>
+    <string name="vpn_start_failed">无法启动 DNS 接管，请检查 VPN 授权或系统限制</string>
+    <string name="notification_permission_hint">通知权限未授予，加速运行时将不显示状态通知</string>
+    <string name="remeasure_no_network">当前没有可用网络，无法测速</string>
+    <string name="remeasure_upstream_failed">上游 DNS 解析失败，无法获取候选 IP</string>
+    <string name="remeasure_no_candidates">未解析到可用的公网候选 IP</string>
+    <string name="remeasure_done">测速完成</string>
+    <string name="remeasure_all_failed">所有候选 IP 均未通过连通性或 TLS 门槛</string>
+
+    <!-- 相对时间 -->
+    <string name="time_just_now">刚刚</string>
+    <string name="time_minutes_ago">%1$d 分钟前</string>
+    <string name="time_hours_ago">%1$d 小时前</string>
+    <string name="time_days_ago">%1$d 天前</string>
+    <string name="time_never">从未</string>
+</resources>
