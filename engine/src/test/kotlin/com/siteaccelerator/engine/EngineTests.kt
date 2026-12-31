@@ -21,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.xbill.DNS.DClass
+import org.xbill.DNS.Flags
 import org.xbill.DNS.Message
 import org.xbill.DNS.Record
 import org.xbill.DNS.Section
@@ -130,6 +131,10 @@ class EngineTests {
         assertEquals(AddressFamily.IPV4, query.family)
 
         val wire = DnsCodec.buildAddressResponse(query, listOf("93.184.216.34", "93.184.216.35"), AddressFamily.IPV4, 60)
+        val parsedResponse = Message(wire)
+        assertTrue(parsedResponse.header.getFlag(Flags.QR.toInt()))
+        assertTrue(parsedResponse.header.getFlag(Flags.RA.toInt()))
+        assertEquals("example.com", parsedResponse.getQuestion().name.toString(true))
         val answer = DnsCodec.parseAddressAnswer(wire, AddressFamily.IPV4)
         assertNotNull(answer)
         assertEquals(0, answer!!.rcode)

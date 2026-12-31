@@ -197,14 +197,8 @@ class LocalStore(context: Context) {
 
     fun latestForHost(host: String): MeasurementRecord? {
         val map = _latestMeasurements.value
-        val ipv4 = map[measurementKey(host, AddressFamily.IPV4)]
-        val ipv6 = map[measurementKey(host, AddressFamily.IPV6)]
-        return when {
-            ipv4 == null -> ipv6
-            ipv6 == null -> ipv4
-            ipv4.measuredAt >= ipv6.measuredAt -> ipv4
-            else -> ipv4 // 详情优先展示 IPv4
-        }
+        return map[measurementKey(host, AddressFamily.IPV4)]
+            ?: map[measurementKey(host, AddressFamily.IPV6)]
     }
 
     // endregion
@@ -282,8 +276,6 @@ class LocalStore(context: Context) {
     }
 
     // endregion
-
-    private fun SQLiteDatabase.toSiteRow(cursor: android.database.Cursor): SiteRecord = cursor.toSite()
 
     private fun android.database.Cursor.toSite(): SiteRecord {
         return SiteRecord(
