@@ -1,15 +1,20 @@
 package com.siteaccelerator.engine
 
 import com.siteaccelerator.engine.dns.DnsCodec
+import com.siteaccelerator.engine.dns.HttpsRecordParser
 import com.siteaccelerator.engine.model.AddressFamily
 import com.siteaccelerator.engine.model.Candidate
 import com.siteaccelerator.engine.model.DownloadResult
 import com.siteaccelerator.engine.model.MatchScope
+import com.siteaccelerator.engine.model.NetworkKind
+import com.siteaccelerator.engine.model.ProbePolicy
 import com.siteaccelerator.engine.model.ProbeResult
+import com.siteaccelerator.engine.model.QuicProbeResult
 import com.siteaccelerator.engine.model.ScoreWeights
 import com.siteaccelerator.engine.model.SiteRule
 import com.siteaccelerator.engine.model.TlsResult
 import com.siteaccelerator.engine.model.TcpSample
+import com.siteaccelerator.engine.probe.QuicProber
 import com.siteaccelerator.engine.rule.DomainNormalizer
 import com.siteaccelerator.engine.rule.RuleEngine
 import com.siteaccelerator.engine.select.PreviousSelection
@@ -22,10 +27,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.xbill.DNS.DClass
 import org.xbill.DNS.Flags
+import org.xbill.DNS.HTTPSRecord
 import org.xbill.DNS.Message
+import org.xbill.DNS.Name
 import org.xbill.DNS.Record
+import org.xbill.DNS.SVCBBase
 import org.xbill.DNS.Section
 import org.xbill.DNS.Type
+import java.net.Inet4Address
 import java.net.InetAddress
 
 class EngineTests {
@@ -149,5 +158,129 @@ class EngineTests {
             AddressFamily.IPV4,
         )
         assertEquals(listOf("8.8.8.8", "1.1.1.1"), filtered)
+    }
+
+    @Test
+    fun httpsRecordHintParsesAlpnAndHints() {
+        val owner = Name.fromString("www.example.com.")
+        val alpn = SVCBBase.ParameterAlpn(listOf("h3", "h2"))
+        val v4 = SVCBBase.ParameterIpv4Hint(listOf(InetAddress.getByName("93.184.216.34") as Inet4Address))
+        val record = HTTPSRecord(owner, DClass.IN, 60, 1, Name.fromString("."), listOf(alpn, v4))
+        val message = Message(DnsCodec.buildQuery("www.example.com", 65))
+        message.addRecord(record, Section.ANSWER)
+        val hint = HttpsRecordParser.parseHint(message.toWire())
+        assertNotNull(hint)
+        assertTrue(hint!!.h3)
+        assertEquals(listOf("93.184.216.34"), hint.hintIps)
+        assertNull(hint.targetName)
+    }
+
+    @Test
+    fun httpsRecordAliasModeReturnsTarget() {
+        val record = HTTPSRecord(
+            Name.fromString("example.com."),
+            DClass.IN,
+            60,
+            0,
+            Name.fromString("www.example.com."),
+            emptyList(),
+        )
+        val message = Message(DnsCodec.buildQuery("example.com", 65))
+        message.addRecord(record, Section.ANSWER)
+        val hint = HttpsRecordParser.parseHint(message.toWire())
+        assertNotNull(hint)
+        assertEquals("www.example.com", hint!!.targetName)
+        assertTrue(!hint.h3)
+    }
+
+    @Test
+    fun quicProbePacketIsWellFormed() {
+        val packet = QuicProber.buildVersionNegotiationProbe()
+        assertEquals(1200, packet.size)
+        assertEquals(0xC0, packet[0].toInt() and 0xFF)
+        assertEquals(0x1A, packet[1].toInt() and 0xFF)
+        assertEquals(0x2A, packet[2].toInt() and 0xFF)
+        assertEquals(0x3A, packet[3].toInt() and 0xFF)
+        assertEquals(0x4A, packet[4].toInt() and 0xFF)
+        assertEquals(8, packet[5].toInt() and 0xFF)
+        assertEquals(8, packet[14].toInt() and 0xFF)
+    }
+
+    @Test
+    fun selectionPrefersQuicReachableWhenH3() {
+        val ranked = listOf(
+            ProbeResult(
+                candidate = Candidate("1.1.1.1", AddressFamily.IPV4),
+                tcpSamples = emptyList(),
+                tls = TlsResult(true, 10.0),
+                gatePassed = true,
+                rttMedianMs = 10.0,
+                jitterMs = 1.0,
+                tlsMs = 10.0,
+                quic = QuicProbeResult(false, error = "超时"),
+                score = 95,
+                rank = 1,
+            ),
+            ProbeResult(
+                candidate = Candidate("2.2.2.2", AddressFamily.IPV4),
+                tcpSamples = emptyList(),
+                tls = TlsResult(true, 20.0),
+                gatePassed = true,
+                rttMedianMs = 30.0,
+                jitterMs = 2.0,
+                tlsMs = 20.0,
+                quic = QuicProbeResult(true, rttMs = 28.0),
+                score = 80,
+                rank = 2,
+            ),
+        )
+        val engine = SelectionEngine()
+        val withQuic = engine.decide(ranked, null, nowMs = 1000, preferQuic = true)
+        assertEquals("2.2.2.2", withQuic.selectedIp)
+
+        // 没有候选 UDP 可达时，仍保留基于 TCP/TLS 的优选结果
+        val noQuic = ranked.map { if (it.candidate.ip == "2.2.2.2") it.copy(quic = QuicProbeResult(false)) else it }
+        val fallback = engine.decide(noQuic, null, nowMs = 1000, preferQuic = true)
+        assertEquals("1.1.1.1", fallback.selectedIp)
+
+        // 声明 h3 且当前选中项不可达时立即切换
+        val switched = engine.decide(
+            ranked,
+            PreviousSelection("1.1.1.1", switchedAt = 900L),
+            nowMs = 1000,
+            preferQuic = true,
+        )
+        assertEquals("2.2.2.2", switched.selectedIp)
+        assertTrue(switched.switched)
+    }
+
+    @Test
+    fun savingsModeReducesCellularSampling() {
+        val standard = ProbePolicy.forNetwork(
+            kind = NetworkKind.CELLULAR,
+            weak = false,
+            cellularDownloadEnabled = true,
+            savingsMode = false,
+        )
+        assertEquals(2, standard.rttSamples)
+        assertTrue(standard.allowDownload)
+
+        val savings = ProbePolicy.forNetwork(
+            kind = NetworkKind.CELLULAR,
+            weak = false,
+            cellularDownloadEnabled = true,
+            savingsMode = true,
+        )
+        assertEquals(1, savings.rttSamples)
+        assertTrue(!savings.allowDownload)
+
+        val wifi = ProbePolicy.forNetwork(
+            kind = NetworkKind.WIFI,
+            weak = false,
+            cellularDownloadEnabled = false,
+            savingsMode = true,
+        )
+        assertEquals(3, wifi.rttSamples)
+        assertTrue(wifi.allowDownload)
     }
 }

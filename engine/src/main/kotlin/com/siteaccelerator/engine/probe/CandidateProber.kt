@@ -4,6 +4,7 @@ import com.siteaccelerator.engine.model.Candidate
 import com.siteaccelerator.engine.model.DownloadResult
 import com.siteaccelerator.engine.model.ProbePolicy
 import com.siteaccelerator.engine.model.ProbeResult
+import com.siteaccelerator.engine.model.QuicProbeResult
 import com.siteaccelerator.engine.model.TcpSample
 import com.siteaccelerator.engine.model.TlsResult
 import com.siteaccelerator.engine.net.SocketConfigurator
@@ -35,6 +36,12 @@ class CandidateProber(
     private val configurator: SocketConfigurator? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val quicProber = QuicProber(configurator)
+
+    /**
+     * @param h3 站点 HTTPS/SVCB 记录是否声明 h3；为 true 时对通过阶段一的候选追加 UDP 443 轻量探测，
+     *           结果仅用于优选参考，不改变硬门槛（仍以 TCP/TLS 为准）。
+     */
     suspend fun measure(
         host: String,
         candidates: List<Candidate>,
@@ -42,6 +49,7 @@ class CandidateProber(
         probeUrl: String?,
         preferredIp: String? = null,
         nowMs: Long = System.currentTimeMillis(),
+        h3: Boolean = false,
     ): List<ProbeResult> = coroutineScope {
         val limited = candidates.take(policy.maxCandidates)
         if (limited.isEmpty()) return@coroutineScope emptyList()
@@ -54,8 +62,22 @@ class CandidateProber(
         }.awaitAll()
 
         val passing = phaseOne.filter { it.gatePassed }
+        val measured = if (h3 && passing.isNotEmpty()) {
+            val quicTimeouts = policy.connectTimeoutMs.coerceIn(400L, 900L)
+            val quicResults: Map<String, QuicProbeResult> = withContext(ioDispatcher) {
+                passing.map { probe ->
+                    async { probe.candidate.ip to quicProber.probe(probe.candidate.ip, quicTimeouts) }
+                }.awaitAll().toMap()
+            }
+            phaseOne.map { result ->
+                quicResults[result.candidate.ip]?.let { result.copy(quic = it) } ?: result
+            }
+        } else {
+            phaseOne
+        }
+
         if (passing.isEmpty() || !policy.allowDownload || policy.maxDownloadCandidates <= 0) {
-            return@coroutineScope phaseOne
+            return@coroutineScope measured
         }
 
         val sortedPassing = passing.sortedWith(
@@ -83,7 +105,7 @@ class CandidateProber(
             }.awaitAll().toMap()
         }
 
-        phaseOne.map { result ->
+        measured.map { result ->
             val download = downloadMap[result.candidate.ip]
             if (download != null) {
                 result.copy(
@@ -215,7 +237,8 @@ class CandidateProber(
                 null
             }
         }
-        return if (customPath != null) listOf(customPath) else listOf("/favicon.ico", "/robots.txt", "/")
+        // 优先自定义探测 URL（仅取其路径，SNI/Host 仍为被查询主机以保证证书匹配），失败再按小资源顺序回退
+        return (listOfNotNull(customPath) + DEFAULT_PROBE_PATHS).distinct()
     }
 
     private fun httpRangeProbe(
@@ -332,5 +355,9 @@ class CandidateProber(
         val sorted = values.sorted()
         val mid = sorted.size / 2
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+
+    private companion object {
+        val DEFAULT_PROBE_PATHS = listOf("/favicon.ico", "/robots.txt", "/")
     }
 }

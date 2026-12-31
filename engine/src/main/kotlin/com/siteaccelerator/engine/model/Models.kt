@@ -92,7 +92,7 @@ data class ProbePolicy(
                 weak -> ProbePolicy(
                     preset = NetworkPolicyPreset.WEAK,
                     weights = ScoreWeights(0.40, 0.25, 0.15, 0.20),
-                    rttSamples = 2,
+                    rttSamples = if (kind == NetworkKind.CELLULAR && savingsMode) 1 else 2,
                     maxCandidates = 6,
                     maxDownloadCandidates = 2,
                     downloadBytes = 48 * 1024,
@@ -107,7 +107,7 @@ data class ProbePolicy(
                 kind == NetworkKind.CELLULAR -> ProbePolicy(
                     preset = NetworkPolicyPreset.CELLULAR_STANDARD,
                     weights = ScoreWeights(0.35, 0.20, 0.15, 0.30),
-                    rttSamples = 2,
+                    rttSamples = if (savingsMode) 1 else 2,
                     maxCandidates = 6,
                     maxDownloadCandidates = 2,
                     downloadBytes = 64 * 1024,
@@ -172,6 +172,20 @@ data class DownloadResult(
     val error: String? = null,
 )
 
+/** UDP 443 轻量可达性探测结果（QUIC Version Negotiation 明文交互，不建立 QUIC 会话）。 */
+data class QuicProbeResult(
+    val reachable: Boolean,
+    val rttMs: Double? = null,
+    val error: String? = null,
+)
+
+/** 从 HTTPS/SVCB 记录解析出的提示：是否声明 h3、可补充的候选 IP、AliasMode 目标。 */
+data class HttpsHint(
+    val h3: Boolean,
+    val hintIps: List<String>,
+    val targetName: String? = null,
+)
+
 data class ProbeResult(
     val candidate: Candidate,
     val tcpSamples: List<TcpSample>,
@@ -183,6 +197,7 @@ data class ProbeResult(
     val jitterMs: Double? = null,
     val tlsMs: Double? = null,
     val throughputBps: Double? = null,
+    val quic: QuicProbeResult? = null,
     val score: Int? = null,
     val rank: Int? = null,
     val selected: Boolean = false,
