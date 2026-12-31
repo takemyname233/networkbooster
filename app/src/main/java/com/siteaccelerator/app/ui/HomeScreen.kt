@@ -275,7 +275,7 @@ private fun NetworkCard(snapshot: NetworkSnapshot) {
             }
             CaptionText(stringResource(R.string.home_network_policy, policyText))
         }
-        if (snapshot.privateDnsActive) {
+        if (snapshot.strictPrivateDns) {
             Spacer(Modifier.height(8.dp))
             Text(
                 text = stringResource(R.string.home_private_dns_warning),

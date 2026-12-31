@@ -23,8 +23,13 @@ data class NetworkSnapshot(
     val ipv6Available: Boolean,
     val weak: Boolean,
     val privateDnsActive: Boolean,
+    /** 私人 DNS 设为“指定主机名”（严格模式）时的主机名；自动/关闭时为 null。 */
+    val privateDnsServerName: String?,
     val network: Network?,
 ) {
+    val strictPrivateDns: Boolean
+        get() = privateDnsActive && !privateDnsServerName.isNullOrBlank()
+
     companion object {
         fun unavailable(): NetworkSnapshot = NetworkSnapshot(
             available = false,
@@ -34,6 +39,7 @@ data class NetworkSnapshot(
             ipv6Available = false,
             weak = false,
             privateDnsActive = false,
+            privateDnsServerName = null,
             network = null,
         )
     }
@@ -191,6 +197,11 @@ class NetworkMonitor(context: Context) {
         } catch (_: Exception) {
             false
         }
+        val privateDnsName = try {
+            lp.privateDnsServerName
+        } catch (_: Exception) {
+            null
+        }
         _snapshot.value = NetworkSnapshot(
             available = true,
             kind = kind,
@@ -199,6 +210,7 @@ class NetworkMonitor(context: Context) {
             ipv6Available = ipv6Available,
             weak = weak,
             privateDnsActive = privateDns,
+            privateDnsServerName = privateDnsName,
             network = chosen.network,
         )
     }

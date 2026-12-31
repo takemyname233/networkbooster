@@ -14,7 +14,7 @@
     <string name="onboarding_step1_body">站点加速只接管系统的 DNS 解析：解析出多个候选 IP 后，在本机实测连通性、延迟、抖动、TLS 握手与下载速度，再把实测较优的 IP 作为 DNS 应答，让系统直连该 IP。\n\n正文流量不经过本应用，不安装证书，不做 TLS 中间人，不需要 Root。</string>
     <string name="onboarding_step1_limit">能力边界：不改变网络出口；对单 IP 站点无收益；对使用应用内 HTTPDNS/DoH 的应用无效；不涉及跨境线路。</string>
     <string name="onboarding_step2_title">测速与数据声明</string>
-    <string name="onboarding_step2_body">为比较候选 IP，应用会向目标站点及其解析出的候选 IP 发起 TCP 连接、TLS 握手，并下载少量数据用于测速：\n\n· 单次完整测速下载量最多约 256 KB（Wi-Fi）或 128 KB（蜂窝网络）\n· 蜂窝网络下载测速可在“设置”中关闭\n· 所有测量与记录仅保存在本机，不上传\n· 日志只记录域名与测量值，不记录完整 URL 或网页内容</string>
+    <string name="onboarding_step2_body">为比较候选 IP，应用会向目标站点及其解析出的候选 IP 发起 TCP 连接、TLS 握手，并下载少量数据用于测速：\n\n· 单次完整测速下载量最多约 256 KB（Wi-Fi）或 128 KB（蜂窝网络）\n· 蜂窝网络下载测速可在“设置”中关闭\n· 对声明 HTTP/3 的站点，会向候选 IP 的 UDP 443 发送一次轻量可达性探测（不建立连接、不下载内容）\n· 所有测量与记录仅保存在本机，不上传\n· 日志只记录域名与测量值，不记录完整 URL 或网页内容</string>
     <string name="onboarding_accept_label">我已知晓并同意上述测速说明</string>
     <string name="onboarding_next">下一步</string>
     <string name="onboarding_back">上一步</string>
@@ -71,6 +71,7 @@
     <string name="site_detail_empty">尚无候选数据，点击“重新测速”在本机实测。</string>
     <string name="site_detail_retest">重新测速</string>
     <string name="site_detail_retesting">测速中…</string>
+    <string name="site_detail_edit">编辑站点</string>
     <string name="site_detail_delete">删除站点</string>
     <string name="site_detail_delete_confirm_title">删除站点</string>
     <string name="site_detail_delete_confirm_text">删除后将不再对该站点进行优选；已有测量记录会保留，可在设置中清除。</string>
@@ -88,6 +89,9 @@
     <string name="candidate_col_tls">TLS</string>
     <string name="candidate_col_throughput">吞吐</string>
     <string name="candidate_col_score">评分</string>
+    <string name="candidate_col_quic">QUIC 443</string>
+    <string name="candidate_quic_untested">未测</string>
+    <string name="candidate_quic_unreachable">不可达</string>
     <string name="candidate_status_ok">通过</string>
     <string name="candidate_status_failed">未通过</string>
     <string name="candidate_status_not_scored">未进入下载测速</string>
@@ -99,6 +103,7 @@
 
     <!-- 添加站点 -->
     <string name="add_site_title">添加站点</string>
+    <string name="add_site_edit_title">编辑站点</string>
     <string name="add_site_input_label">网址或域名</string>
     <string name="add_site_input_hint">例如 https://www.example.com</string>
     <string name="add_site_preview_host">主机</string>
@@ -127,10 +132,15 @@
     <string name="settings_clear_confirm_text">将清除全部测量记录、优选缓存与回退记录，且无法恢复。已添加的站点会保留。</string>
     <string name="settings_clear_confirm">清除</string>
     <string name="settings_clear_done">本地数据已清除</string>
+    <string name="settings_diagnostics">诊断信息</string>
+    <string name="settings_diagnostics_desc">由你主动触发，生成包含站点域名、测量值、回退记录与网络概况的 JSON 文件；不包含网页内容与完整 URL。分享对象由你自行选择。</string>
+    <string name="settings_diagnostics_export">导出诊断信息</string>
+    <string name="settings_diagnostics_share_title">导出诊断信息</string>
+    <string name="settings_diagnostics_failed">无法生成诊断文件</string>
     <string name="settings_about_title">关于与边界</string>
     <string name="settings_about_privacy">所有测量、缓存与回退记录仅保存在本机，不上传服务器；无账号、无云端配置、无统计 SDK。</string>
     <string name="settings_about_limits">能力边界：仅接管 DNS 的 A/AAAA 解析；不代理正文流量，不安装证书，不做 TLS 中间人，不需要 Root；不改变网络出口、不涉及跨境线路；对单 IP 站点与使用应用内 HTTPDNS/DoH 的应用无效；不保证改善所有站点的访问速度。</string>
-    <string name="settings_about_engine">DNS 接管依赖系统 VPN 接口（VpnService），仅路由虚拟 DNS 地址；支持 Android 13 及以上。</string>
+    <string name="settings_about_engine">DNS 接管依赖系统 VPN 接口（VpnService），仅路由虚拟 DNS 地址，同时处理 UDP 53 与 TCP 53；支持 Android 13 及以上。对声明 HTTP/3 的站点仅识别 HTTPS/SVCB 记录并做 UDP 443 轻量可达性探测，不内置 QUIC 协议栈。</string>
     <string name="settings_version">版本 %1$s</string>
 
     <!-- 通用 -->
@@ -160,6 +170,14 @@
     <!-- 运行时提示 -->
     <string name="vpn_permission_denied">未允许 VPN 连接请求，无法接管 DNS</string>
     <string name="vpn_start_failed">无法启动 DNS 接管，请检查 VPN 授权或系统限制</string>
+    <string name="vpn_engine_error">优选引擎异常，已停止 DNS 接管并恢复系统 DNS</string>
+    <string name="preflight_title">开启前检查</string>
+    <string name="preflight_other_vpn">检测到当前有其他 VPN 正在运行，开启本应用后它会断开。</string>
+    <string name="preflight_lockdown">检测到系统已开启“无 VPN 时阻止连接”；本应用只接管 DNS，该选项可能阻断 DNS 以外的流量，不建议继续。</string>
+    <string name="preflight_always_on">检测到系统已配置“始终开启的 VPN”；如同时开启“无 VPN 时阻止连接”，可能导致无法上网，建议先在系统设置中关闭。</string>
+    <string name="preflight_private_dns">检测到私人 DNS 设为指定主机名（%1$s），可能绕过本应用的 DNS 接管；建议在系统网络设置中改为“自动”或“关闭”。</string>
+    <string name="preflight_continue">仍要开启</string>
+    <string name="preflight_cancel">取消</string>
     <string name="notification_permission_hint">通知权限未授予，加速运行时将不显示状态通知</string>
     <string name="remeasure_no_network">当前没有可用网络，无法测速</string>
     <string name="remeasure_upstream_failed">上游 DNS 解析失败，无法获取候选 IP</string>

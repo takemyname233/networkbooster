@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.siteaccelerator.app.R
 import com.siteaccelerator.app.core.AppRuntime
 import com.siteaccelerator.app.data.AddSiteResult
+import com.siteaccelerator.app.data.SiteRecord
 import com.siteaccelerator.engine.model.MatchScope
 import com.siteaccelerator.engine.rule.DomainNormalizer
 import kotlinx.coroutines.Dispatchers
@@ -54,16 +55,24 @@ fun AddSiteScreen(
     runtime: AppRuntime,
     onBack: () -> Unit,
     onSaved: () -> Unit,
+    editSite: SiteRecord? = null,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var input by rememberSaveable { mutableStateOf("") }
-    var matchScope by rememberSaveable { mutableStateOf(MatchScope.REGISTRABLE_DOMAIN) }
-    var probeUrl by rememberSaveable { mutableStateOf("") }
+    val isEdit = editSite != null
+    var input by rememberSaveable { mutableStateOf(editSite?.host ?: "") }
+    var matchScope by rememberSaveable {
+        mutableStateOf(editSite?.scope ?: MatchScope.REGISTRABLE_DOMAIN)
+    }
+    var probeUrl by rememberSaveable { mutableStateOf(editSite?.probeUrl ?: "") }
     var saving by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val analysis = remember(input) { DomainNormalizer.analyze(input) }
+    val analysis = if (editSite != null) {
+        DomainNormalizer.NormalizedInput(editSite.host, editSite.baseDomain)
+    } else {
+        remember(input) { DomainNormalizer.analyze(input) }
+    }
     val inputInvalid = input.isNotBlank() && analysis == null
     val probeInvalid = remember(probeUrl, analysis) {
         probeUrl.isNotBlank() && !isValidProbeUrl(probeUrl, analysis?.registrableDomain)
@@ -73,7 +82,13 @@ fun AddSiteScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.add_site_title)) },
+                title = {
+                    Text(
+                        stringResource(
+                            if (isEdit) R.string.add_site_edit_title else R.string.add_site_title,
+                        ),
+                    )
+                },
                 navigationIcon = {
                     TextButton(onClick = onBack) {
                         Text(stringResource(R.string.common_back))
@@ -108,6 +123,7 @@ fun AddSiteScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
+                enabled = !isEdit,
                 placeholder = { Text(stringResource(R.string.add_site_input_hint)) },
                 isError = inputInvalid,
             )
@@ -213,20 +229,33 @@ fun AddSiteScreen(
                         saving = true
                         errorText = null
                         coroutineScope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runtime.store.addSite(
-                                    input = input.trim(),
-                                    host = analyzed.host,
-                                    baseDomain = analyzed.registrableDomain ?: analyzed.host,
-                                    scope = matchScope,
-                                    probeUrl = probeUrl.trim().ifEmpty { null },
-                                )
-                            }
-                            saving = false
-                            when (result) {
-                                is AddSiteResult.Added -> onSaved()
-                                AddSiteResult.Duplicate -> {
-                                    errorText = context.getString(R.string.add_site_duplicate)
+                            val editing = editSite
+                            if (editing != null) {
+                                withContext(Dispatchers.IO) {
+                                    runtime.store.updateSite(
+                                        id = editing.id,
+                                        scope = matchScope,
+                                        probeUrl = probeUrl.trim().ifEmpty { null },
+                                    )
+                                }
+                                saving = false
+                                onSaved()
+                            } else {
+                                val result = withContext(Dispatchers.IO) {
+                                    runtime.store.addSite(
+                                        input = input.trim(),
+                                        host = analyzed.host,
+                                        baseDomain = analyzed.registrableDomain ?: analyzed.host,
+                                        scope = matchScope,
+                                        probeUrl = probeUrl.trim().ifEmpty { null },
+                                    )
+                                }
+                                saving = false
+                                when (result) {
+                                    is AddSiteResult.Added -> onSaved()
+                                    AddSiteResult.Duplicate -> {
+                                        errorText = context.getString(R.string.add_site_duplicate)
+                                    }
                                 }
                             }
                         }

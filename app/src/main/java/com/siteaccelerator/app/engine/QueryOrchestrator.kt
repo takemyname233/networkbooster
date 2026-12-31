@@ -10,9 +10,11 @@ import com.siteaccelerator.app.data.SelectionRecord
 import com.siteaccelerator.engine.dns.DnsCodec
 import com.siteaccelerator.engine.dns.DnsQuery
 import com.siteaccelerator.engine.dns.DnsUpstreamResolver
+import com.siteaccelerator.engine.dns.HttpsRecordParser
 import com.siteaccelerator.engine.model.AddressFamily
 import com.siteaccelerator.engine.model.Candidate
 import com.siteaccelerator.engine.model.FallbackLevel
+import com.siteaccelerator.engine.model.HttpsHint
 import com.siteaccelerator.engine.model.NetworkKind
 import com.siteaccelerator.engine.model.NetworkPolicyPreset
 import com.siteaccelerator.engine.model.ProbePolicy
@@ -72,6 +74,13 @@ class QueryOrchestrator(
     private val inFlightLock = Any()
     private val revalidatedAt = HashMap<String, Long>()
     private val lastFallbackAt = HashMap<String, Long>()
+    private val lastOptimizeFailureAt = ConcurrentHashMap<String, Long>()
+    private val httpsHintCache = HashMap<String, CachedHttpsHint>()
+    private val httpsHintLock = Any()
+    @Volatile
+    private var settleUntilMs: Long = 0L
+
+    private data class CachedHttpsHint(val hint: HttpsHint?, val fetchedAt: Long)
 
     init {
         scope.launch {
@@ -79,16 +88,28 @@ class QueryOrchestrator(
                 .map { it.fingerprint.key }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect { cancelInFlight() }
+                .collect {
+                    // 网络切换：取消在途探测、清空失败退避，并进入 20 秒去抖稳定期
+                    cancelInFlight()
+                    lastOptimizeFailureAt.clear()
+                    synchronized(httpsHintLock) { httpsHintCache.clear() }
+                    settleUntilMs = System.currentTimeMillis() + NETWORK_SETTLE_MS
+                }
         }
     }
 
     /**
      * 处理一条来自 TUN 的 DNS 查询报文；返回应答报文或 null（丢弃）。
      * 所有 socket 通过 protector 与底层网络绑定，确保不经过本应用的 TUN。
+     * @param overTcp 查询来自 TUN 内 TCP 53 时为 true：不受 UDP 载荷上限限制，不做 TC 截断。
      */
-    suspend fun processQuery(wire: ByteArray, protector: SocketProtector?): ByteArray? {
-        val query = DnsCodec.parseQuery(wire) ?: return null
+    suspend fun processQuery(wire: ByteArray, protector: SocketProtector?, overTcp: Boolean = false): ByteArray? {
+        val parsed = DnsCodec.parseQuery(wire) ?: return null
+        val query = if (overTcp && parsed.maxUdpPayload < MAX_TCP_PAYLOAD) {
+            parsed.copy(maxUdpPayload = MAX_TCP_PAYLOAD)
+        } else {
+            parsed
+        }
         val snapshot = networkMonitor.snapshot.value
         if (!snapshot.available || snapshot.dnsServers.isEmpty()) {
             return if (query.isAddressQuery) DnsCodec.buildErrorResponse(query, Rcode.SERVFAIL) else null
@@ -106,9 +127,15 @@ class QueryOrchestrator(
         val now = System.currentTimeMillis()
         val resolver = DnsUpstreamResolver(configurator)
         val startedAt = System.nanoTime()
+        val host = DomainNormalizer.normalizeHost(query.qname)
         val upstreamWire = resolver.resolve(snapshot.dnsServers, query.raw, UPSTREAM_TIMEOUT_MS)
         if (upstreamWire == null) {
             recordFallbackAsync(query.qname, FallbackLevel.UPSTREAM_FAILED, "上游 DNS 解析失败（${UPSTREAM_TIMEOUT_MS} ms 内无有效应答）")
+            // 上游失败：优先返回本机最近一次选中的“最后已知良好” IP（低 TTL），否则返回 SERVFAIL
+            val lastGood = host?.let { store.lastKnownGood(it, family) }
+            if (lastGood != null) {
+                return DnsCodec.buildAddressResponse(query, listOf(lastGood), family, LAST_KNOWN_GOOD_TTL_SEC)
+            }
             return DnsCodec.buildErrorResponse(query, Rcode.SERVFAIL)
         }
         val answer = DnsCodec.parseAddressAnswer(upstreamWire, family)
@@ -120,12 +147,13 @@ class QueryOrchestrator(
         if (candidates.isEmpty()) {
             return DnsCodec.fitResponseForClient(query, upstreamWire)
         }
-        val host = DomainNormalizer.normalizeHost(query.qname)
-            ?: return DnsCodec.fitResponseForClient(query, upstreamWire)
+        if (host == null) {
+            return DnsCodec.fitResponseForClient(query, upstreamWire)
+        }
         val probeUrl = decision.rule?.probeUrl
         val policy = buildPolicy(snapshot, decision.path == QueryPath.GLOBAL)
         val fingerprintKey = snapshot.fingerprint.key
-        val cache = store.getSelection(host, family, fingerprintKey)?.takeIf { it.path == decision.path }
+        val cache = store.getSelection(host, family, fingerprintKey, decision.path)
         val validity = validityMs(snapshot)
         val age = if (cache != null) now - cache.measuredAt else Long.MAX_VALUE
 
@@ -144,14 +172,19 @@ class QueryOrchestrator(
             if (count < GLOBAL_FREQUENCY_THRESHOLD || candidates.size < 2) {
                 return DnsCodec.fitResponseForClient(query, upstreamWire)
             }
-            if (!store.tryAcquireGlobalProbeSlot(host, now)) {
-                return DnsCodec.fitResponseForClient(query, upstreamWire)
-            }
         }
 
         val key = jobKey(host, family, fingerprintKey, decision.path)
+        // 网络切换后的去抖稳定期或上次探测全失败后的退避期内：先返回原始解析结果（短 TTL），不发起新探测
+        if (now < settleUntilMs || isInFailureBackoff(key, now)) {
+            return buildFallbackResponse(query, answer.ips, family, answer.minTtlSec)
+        }
+        if (decision.path == QueryPath.GLOBAL && !store.tryAcquireGlobalProbeSlot(host, now)) {
+            return DnsCodec.fitResponseForClient(query, upstreamWire)
+        }
+
         val preferredIp = cache?.selectedIp?.takeIf {
-            cache.path == decision.path && now - cache.measuredAt < PREFERRED_MAX_AGE_MS
+            now - cache.measuredAt < PREFERRED_MAX_AGE_MS
         }
         val deferred = getOrStart(key) {
             optimize(
@@ -235,7 +268,7 @@ class QueryOrchestrator(
             if (candidates.isEmpty()) continue
 
             val fingerprintKey = snapshot.fingerprint.key
-            val cache = store.getSelection(host, family, fingerprintKey)?.takeIf { it.path == path }
+            val cache = store.getSelection(host, family, fingerprintKey, path)
             val preferredIp = cache?.selectedIp
             val outcome = optimize(
                 host = host,
@@ -281,18 +314,24 @@ class QueryOrchestrator(
         val now = System.currentTimeMillis()
         val configurator = AndroidSocketConfigurator(snapshot.network, protector)
         val prober = CandidateProber(configurator)
+        // 查询 HTTPS/SVCB 记录：识别 h3 声明，并用 ipv4hint/ipv6hint 补充候选 IP
+        val hint = fetchHttpsHint(host, snapshot, configurator)
+        val hintIps = hint?.let { IpFilters.filterPublicAddresses(it.hintIps, family, policy.maxCandidates) }.orEmpty()
+        val expandedCandidates = (candidates + hintIps).distinct().take(policy.maxCandidates)
+        val h3Enabled = hint?.h3 == true
         val rawResults = prober.measure(
             host = host,
-            candidates = candidates.map { Candidate(it, family) },
+            candidates = expandedCandidates.map { Candidate(it, family) },
             policy = policy,
             probeUrl = probeUrl,
             preferredIp = preferredIp,
             nowMs = now,
+            h3 = h3Enabled,
         )
         val ranked = Scoring.scoreAndRank(rawResults, policy.weights)
-        val cached = store.getSelection(host, family, fingerprintKey)?.takeIf { it.path == path }
+        val cached = store.getSelection(host, family, fingerprintKey, path)
         val previous = cached?.let { PreviousSelection(it.selectedIp, it.switchedAt) }
-        val decision = selectionEngine.decide(ranked, previous, now)
+        val decision = selectionEngine.decide(ranked, previous, now, preferQuic = h3Enabled)
         val finalResults = ranked.map {
             it.copy(selected = decision.selectedIp != null && it.candidate.ip == decision.selectedIp)
         }
@@ -307,6 +346,7 @@ class QueryOrchestrator(
             candidates = finalResults,
         )
         if (decision.selectedIp != null) {
+            lastOptimizeFailureAt.remove(jobKey(host, family, fingerprintKey, path))
             store.upsertSelection(
                 SelectionRecord(
                     host = host,
@@ -322,6 +362,8 @@ class QueryOrchestrator(
                     policyPreset = policy.preset,
                 ),
             )
+        } else {
+            lastOptimizeFailureAt[jobKey(host, family, fingerprintKey, path)] = now
         }
         return SelectionOutcome(
             host = host,
@@ -395,6 +437,7 @@ class QueryOrchestrator(
         protector: SocketProtector?,
     ) {
         val now = System.currentTimeMillis()
+        if (now < settleUntilMs) return
         val key = jobKey(host, family, fingerprintKey, path)
         synchronized(inFlightLock) {
             if (inFlight[key]?.isActive == true) return
@@ -443,6 +486,76 @@ class QueryOrchestrator(
         }
     }
 
+    private fun isInFailureBackoff(key: String, now: Long): Boolean {
+        val last = lastOptimizeFailureAt[key] ?: return false
+        return now - last in 0 until FAILURE_BACKOFF_MS
+    }
+
+    /**
+     * 查询 HTTPS/SVCB 记录并缓存 10 分钟；解析失败或无记录时缓存空结果，避免重复查询。
+     */
+    private fun fetchHttpsHint(
+        host: String,
+        snapshot: NetworkSnapshot,
+        configurator: AndroidSocketConfigurator,
+    ): HttpsHint? {
+        val now = System.currentTimeMillis()
+        synchronized(httpsHintLock) {
+            httpsHintCache[host]?.let { cached ->
+                if (now - cached.fetchedAt in 0 until HTTPS_HINT_TTL_MS) return cached.hint
+            }
+        }
+        val hint = queryHttpsHint(host, snapshot, configurator, depth = 0)
+        synchronized(httpsHintLock) {
+            if (httpsHintCache.size > 256) {
+                httpsHintCache.entries.removeIf { now - it.value.fetchedAt > HTTPS_HINT_TTL_MS * 2 }
+            }
+            httpsHintCache[host] = CachedHttpsHint(hint, now)
+        }
+        return hint
+    }
+
+    private fun queryHttpsHint(
+        host: String,
+        snapshot: NetworkSnapshot,
+        configurator: AndroidSocketConfigurator,
+        depth: Int,
+    ): HttpsHint? {
+        return try {
+            val resolver = DnsUpstreamResolver(configurator)
+            val queryWire = DnsCodec.buildQuery(host, TYPE_HTTPS)
+            val response = resolver.resolve(snapshot.dnsServers, queryWire, HTTPS_QUERY_TIMEOUT_MS) ?: return null
+            val hint = HttpsRecordParser.parseHint(response) ?: return null
+            // AliasMode：未取得服务参数时，对别名目标再查询一次
+            val aliasTarget = hint.targetName
+            if (!hint.h3 && hint.hintIps.isEmpty() && aliasTarget != null && depth == 0) {
+                val target = DomainNormalizer.normalizeHost(aliasTarget)
+                if (target != null && target != host) {
+                    val aliasHint = queryHttpsHint(target, snapshot, configurator, depth + 1)
+                    if (aliasHint != null) {
+                        return HttpsHint(
+                            h3 = aliasHint.h3,
+                            hintIps = (hint.hintIps + aliasHint.hintIps).distinct(),
+                            targetName = null,
+                        )
+                    }
+                }
+            }
+            hint
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 优选引擎发生未预期异常时记录到本地回退记录（由服务层在停止接管前调用）。
+     */
+    fun recordEngineError(host: String?, detail: String) {
+        scope.launch {
+            runCatching { store.recordFallback(host ?: "-", FallbackLevel.ENGINE_ERROR, detail) }
+        }
+    }
+
     private fun recordFallbackAsync(host: String, level: FallbackLevel, detail: String) {
         val now = System.currentTimeMillis()
         synchronized(lastFallbackAt) {
@@ -467,9 +580,16 @@ class QueryOrchestrator(
         const val PASS_THROUGH_TIMEOUT_MS = 1500L
         const val RESPONSE_TTL_SEC = 60
         const val FALLBACK_TTL_SEC = 30
+        const val LAST_KNOWN_GOOD_TTL_SEC = 30
         const val GLOBAL_FREQUENCY_THRESHOLD = 2
         const val MIN_REVALIDATE_INTERVAL_MS = 3 * 60_000L
         const val PREFERRED_MAX_AGE_MS = 60 * 60_000L
         const val FALLBACK_RECORD_INTERVAL_MS = 60_000L
+        const val NETWORK_SETTLE_MS = 20_000L
+        const val FAILURE_BACKOFF_MS = 60_000L
+        const val HTTPS_HINT_TTL_MS = 10 * 60_000L
+        const val HTTPS_QUERY_TIMEOUT_MS = 600L
+        const val TYPE_HTTPS = 65
+        const val MAX_TCP_PAYLOAD = 65535
     }
 }

@@ -63,7 +63,7 @@ class LocalStore(context: Context) {
             }
         }
         for (selection in selections) {
-            selectionCache[selectionKey(selection.host, selection.family, selection.fingerprintKey)] = selection
+            selectionCache[selectionKey(selection.host, selection.family, selection.fingerprintKey, selection.path)] = selection
         }
         val latest = db.query("measurements", null, null, null, null, null, "measured_at DESC, id DESC").use { cursor ->
             val map = LinkedHashMap<String, MeasurementRecord>()
@@ -103,6 +103,16 @@ class LocalStore(context: Context) {
         AddSiteResult.Added(added)
     }
 
+    suspend fun updateSite(id: Long, scope: MatchScope, probeUrl: String?): Boolean = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("scope", scope.name)
+            if (probeUrl == null) putNull("probe_url") else put("probe_url", probeUrl)
+        }
+        val updated = helper.writableDatabase.update("sites", values, "id = ?", arrayOf(id.toString()))
+        reloadSites()
+        updated > 0
+    }
+
     suspend fun deleteSite(id: Long) = withContext(Dispatchers.IO) {
         helper.writableDatabase.delete("sites", "id = ?", arrayOf(id.toString()))
         reloadSites()
@@ -125,12 +135,24 @@ class LocalStore(context: Context) {
 
     // region 优选缓存
 
-    fun getSelection(host: String, family: AddressFamily, fingerprintKey: String): SelectionRecord? {
-        return selectionCache[selectionKey(host, family, fingerprintKey)]
+    fun getSelection(host: String, family: AddressFamily, fingerprintKey: String, path: QueryPath): SelectionRecord? {
+        return selectionCache[selectionKey(host, family, fingerprintKey, path)]
     }
 
+    /**
+     * 上游解析失败时的“最后已知良好”地址：任意网络分片下该域名最近一次成功选中的 IP。
+     */
+    fun lastKnownGood(host: String, family: AddressFamily): String? {
+        return selectionCache.values
+            .filter { it.host == host && it.family == family && it.selectedIp != null }
+            .maxByOrNull { it.measuredAt }
+            ?.selectedIp
+    }
+
+    fun allSelections(): List<SelectionRecord> = selectionCache.values.toList()
+
     suspend fun upsertSelection(record: SelectionRecord) = withContext(Dispatchers.IO) {
-        selectionCache[selectionKey(record.host, record.family, record.fingerprintKey)] = record
+        selectionCache[selectionKey(record.host, record.family, record.fingerprintKey, record.path)] = record
         val values = ContentValues().apply {
             put("host", record.host)
             put("family", record.family.name)
@@ -343,13 +365,13 @@ class LocalStore(context: Context) {
         )
     }
 
-    private fun selectionKey(host: String, family: AddressFamily, fingerprintKey: String): String =
-        "$host|${family.name}|$fingerprintKey"
+    private fun selectionKey(host: String, family: AddressFamily, fingerprintKey: String, path: QueryPath): String =
+        "$host|${family.name}|$fingerprintKey|${path.name}"
 
     private fun measurementKey(host: String, family: AddressFamily): String = "$host|${family.name}"
 
     private class DbHelper(context: Context) :
-        SQLiteOpenHelper(context, "accelerator.db", null, 1) {
+        SQLiteOpenHelper(context, "accelerator.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """
@@ -378,7 +400,7 @@ class LocalStore(context: Context) {
                     original_ips TEXT NOT NULL,
                     upstream_ttl INTEGER NOT NULL,
                     policy_preset TEXT,
-                    PRIMARY KEY (host, family, fingerprint)
+                    PRIMARY KEY (host, family, fingerprint, path)
                 )
                 """.trimIndent(),
             )
@@ -411,7 +433,57 @@ class LocalStore(context: Context) {
             )
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            // 仅重建测量/缓存/回退表，保留用户添加的站点
+            db.execSQL("DROP TABLE IF EXISTS selections")
+            db.execSQL("DROP TABLE IF EXISTS measurements")
+            db.execSQL("DROP TABLE IF EXISTS fallback_events")
+            db.execSQL(
+                """
+                CREATE TABLE selections (
+                    host TEXT NOT NULL,
+                    family TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    selected_ip TEXT,
+                    selected_score INTEGER,
+                    switched_at INTEGER NOT NULL,
+                    measured_at INTEGER NOT NULL,
+                    original_ips TEXT NOT NULL,
+                    upstream_ttl INTEGER NOT NULL,
+                    policy_preset TEXT,
+                    PRIMARY KEY (host, family, fingerprint, path)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE measurements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host TEXT NOT NULL,
+                    family TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    measured_at INTEGER NOT NULL,
+                    policy_preset TEXT,
+                    selected_ip TEXT,
+                    original_ips TEXT NOT NULL,
+                    candidates_json TEXT NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX idx_measurements_host ON measurements(host, measured_at)")
+            db.execSQL(
+                """
+                CREATE TABLE fallback_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    level TEXT NOT NULL,
+                    detail TEXT NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
     }
 
     private companion object {

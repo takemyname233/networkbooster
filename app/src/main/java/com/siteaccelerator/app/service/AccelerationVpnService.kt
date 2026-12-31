@@ -53,11 +53,21 @@ class AccelerationVpnService : VpnService(), SocketProtector {
     private val runtime by lazy { (application as AcceleratorApplication).runtime }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ipv4Id = AtomicInteger(1)
+    private val writeLock = Any()
     @Volatile
     private var running = false
     private var foregroundStarted = false
     private var tunInterface: ParcelFileDescriptor? = null
+    private var tunOutput: FileOutputStream? = null
     private var readJob: Job? = null
+    private val tcpProxy by lazy {
+        TcpDnsProxy(
+            sendPacket = { packet -> writePacket(packet) },
+            processQuery = { wire -> handleQuery(wire, overTcp = true) },
+            scope = serviceScope,
+            ipv4Id = { ipv4Id.getAndIncrement() },
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -124,6 +134,7 @@ class AccelerationVpnService : VpnService(), SocketProtector {
         }
 
         tunInterface = pfd
+        tunOutput = FileOutputStream(pfd.fileDescriptor)
         running = true
         VpnState.setRunning(true)
         readJob = serviceScope.launch { readLoop(pfd) }
@@ -131,9 +142,7 @@ class AccelerationVpnService : VpnService(), SocketProtector {
 
     private suspend fun readLoop(pfd: ParcelFileDescriptor) {
         val input = FileInputStream(pfd.fileDescriptor)
-        val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(4096)
-        val writeLock = Any()
         val querySemaphore = Semaphore(24)
         while (running) {
             val length = try {
@@ -145,27 +154,65 @@ class AccelerationVpnService : VpnService(), SocketProtector {
                 if (!running) break
                 continue
             }
-            val parsed = TunPacket.parseDnsUdp(buffer, length) ?: continue
-            val destination = parsed.destinationAddress
-            val toFakeDns = destination.contentEquals(TunPacket.fakeDnsV4Bytes) ||
-                destination.contentEquals(TunPacket.fakeDnsV6Bytes)
-            if (!toFakeDns) continue
-
-            serviceScope.launch {
-                querySemaphore.withPermit {
-                    val response = try {
-                        runtime.orchestrator.processQuery(parsed.payload, this@AccelerationVpnService)
-                    } catch (_: Exception) {
-                        null
-                    } ?: return@withPermit
-                    val outPacket = TunPacket.buildUdpResponse(parsed, response, ipv4Id.getAndIncrement())
-                    synchronized(writeLock) {
-                        runCatching {
-                            output.write(outPacket)
-                            output.flush()
-                        }
+            // UDP 53
+            val udp = TunPacket.parseDnsUdp(buffer, length)
+            if (udp != null) {
+                if (!isFakeDnsAddress(udp.destinationAddress)) continue
+                serviceScope.launch {
+                    querySemaphore.withPermit {
+                        val response = handleQuery(udp.payload, overTcp = false) ?: return@withPermit
+                        writePacket(TunPacket.buildUdpResponse(udp, response, ipv4Id.getAndIncrement()))
                     }
                 }
+                continue
+            }
+            // TCP 53（UDP 截断或大报文时系统解析器会回退到 TCP）
+            val tcp = TunPacket.parseDnsTcp(buffer, length)
+            if (tcp != null) {
+                if (!isFakeDnsAddress(tcp.destinationAddress)) continue
+                tcpProxy.onPacket(tcp)
+            }
+        }
+    }
+
+    private fun isFakeDnsAddress(address: ByteArray): Boolean {
+        return address.contentEquals(TunPacket.fakeDnsV4Bytes) || address.contentEquals(TunPacket.fakeDnsV6Bytes)
+    }
+
+    /**
+     * 所有 DNS 查询统一入口。优选引擎出现未预期异常时，按回退链约定停止接管并恢复系统 DNS，
+     * 避免继续劫持解析导致无法上网。
+     */
+    private suspend fun handleQuery(wire: ByteArray, overTcp: Boolean): ByteArray? {
+        return try {
+            runtime.orchestrator.processQuery(wire, this, overTcp)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onEngineFailure(e, wire)
+            null
+        }
+    }
+
+    private fun onEngineFailure(error: Throwable, wire: ByteArray) {
+        val host = runCatching {
+            com.siteaccelerator.engine.dns.DnsCodec.parseQuery(wire)?.qname
+        }.getOrNull()
+        runtime.orchestrator.recordEngineError(
+            host = host,
+            detail = "优选引擎异常（${error.javaClass.simpleName}），已停止 DNS 接管并恢复系统 DNS",
+        )
+        VpnState.setError(getString(R.string.vpn_engine_error))
+        stopVpn()
+        stopSelf()
+    }
+
+    private fun writePacket(packet: ByteArray) {
+        val output = tunOutput ?: return
+        synchronized(writeLock) {
+            runCatching {
+                output.write(packet)
+                output.flush()
             }
         }
     }
@@ -229,6 +276,9 @@ class AccelerationVpnService : VpnService(), SocketProtector {
         VpnState.setRunning(false)
         readJob?.cancel()
         readJob = null
+        tcpProxy.clear()
+        runCatching { tunOutput?.close() }
+        tunOutput = null
         runCatching { tunInterface?.close() }
         tunInterface = null
         if (foregroundStarted) {

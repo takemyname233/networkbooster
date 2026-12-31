@@ -4,6 +4,7 @@ import com.siteaccelerator.engine.model.AddressFamily
 import com.siteaccelerator.engine.model.Candidate
 import com.siteaccelerator.engine.model.DownloadResult
 import com.siteaccelerator.engine.model.ProbeResult
+import com.siteaccelerator.engine.model.QuicProbeResult
 import com.siteaccelerator.engine.model.TcpSample
 import com.siteaccelerator.engine.model.TlsResult
 import org.json.JSONArray
@@ -78,6 +79,15 @@ object RecordJson {
                     .put("error", download.error ?: JSONObject.NULL),
             )
         }
+        candidate.quic?.let { quic ->
+            obj.put(
+                "quic",
+                JSONObject()
+                    .put("reachable", quic.reachable)
+                    .put("rttMs", nullable(quic.rttMs))
+                    .put("error", quic.error ?: JSONObject.NULL),
+            )
+        }
         return obj
     }
 
@@ -132,6 +142,14 @@ object RecordJson {
                 )
             }
 
+            val quic = obj.optJSONObject("quic")?.let { item ->
+                QuicProbeResult(
+                    reachable = item.optBoolean("reachable"),
+                    rttMs = item.optNullableDouble("rttMs"),
+                    error = item.optNullableString("error"),
+                )
+            }
+
             ProbeResult(
                 candidate = Candidate(ip, family),
                 tcpSamples = samples,
@@ -143,6 +161,7 @@ object RecordJson {
                 jitterMs = obj.optNullableDouble("jitterMs"),
                 tlsMs = obj.optNullableDouble("tlsMs"),
                 throughputBps = obj.optNullableDouble("throughputBps"),
+                quic = quic,
                 score = if (obj.has("score") && !obj.isNull("score")) obj.optInt("score") else null,
                 rank = if (obj.has("rank") && !obj.isNull("rank")) obj.optInt("rank") else null,
                 selected = obj.optBoolean("selected"),

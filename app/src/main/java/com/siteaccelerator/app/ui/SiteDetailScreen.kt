@@ -53,6 +53,7 @@ fun SiteDetailScreen(
     runtime: AppRuntime,
     host: String,
     onBack: () -> Unit,
+    onEdit: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -242,6 +243,13 @@ fun SiteDetailScreen(
             }
 
             TextButton(
+                onClick = { onEdit(host) },
+                enabled = rule != null && !retesting,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.site_detail_edit))
+            }
+            TextButton(
                 onClick = { showDeleteDialog = true },
                 enabled = rule != null && !retesting,
                 modifier = Modifier.fillMaxWidth(),
@@ -340,6 +348,17 @@ private fun CandidateCard(candidate: ProbeResult) {
             MetricCell(
                 label = stringResource(R.string.candidate_col_score),
                 value = formatScore(candidate.score),
+                modifier = Modifier.weight(1f),
+            )
+            val quic = candidate.quic
+            val quicValue = when {
+                quic == null -> stringResource(R.string.candidate_quic_untested)
+                quic.reachable -> formatMs(quic.rttMs)
+                else -> stringResource(R.string.candidate_quic_unreachable)
+            }
+            MetricCell(
+                label = stringResource(R.string.candidate_col_quic),
+                value = quicValue,
                 modifier = Modifier.weight(1f),
             )
         }

@@ -1,5 +1,6 @@
 package com.siteaccelerator.app.ui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -28,9 +29,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.siteaccelerator.app.R
 import com.siteaccelerator.app.core.AppRuntime
+import com.siteaccelerator.app.data.DiagnosticsExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +46,7 @@ fun SettingsScreen(runtime: AppRuntime, onBack: () -> Unit) {
     val settings by runtime.settingsStore.state.collectAsStateWithLifecycle()
     var showClearDialog by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
+    var exportFailed by remember { mutableStateOf(false) }
     val versionName = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -108,6 +112,60 @@ fun SettingsScreen(runtime: AppRuntime, onBack: () -> Unit) {
                         text = stringResource(R.string.settings_clear_done),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            AppCard {
+                Text(
+                    text = stringResource(R.string.settings_diagnostics),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                )
+                Spacer(Modifier.height(4.dp))
+                CaptionText(stringResource(R.string.settings_diagnostics_desc))
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            val file = withContext(Dispatchers.IO) {
+                                DiagnosticsExporter.export(context, runtime)
+                            }
+                            if (file == null) {
+                                exportFailed = true
+                                return@launch
+                            }
+                            exportFailed = false
+                            val launched = runCatching {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.files",
+                                    file,
+                                )
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.settings_diagnostics))
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                val chooser = Intent.createChooser(
+                                    send,
+                                    context.getString(R.string.settings_diagnostics_share_title),
+                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                context.startActivity(chooser)
+                            }
+                            if (launched.isFailure) exportFailed = true
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_diagnostics_export))
+                }
+                if (exportFailed) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_diagnostics_failed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }
